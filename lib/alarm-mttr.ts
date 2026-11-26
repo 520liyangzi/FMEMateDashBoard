@@ -107,7 +107,7 @@ export interface JobProxyMappingImportInfo {
  * and cover all dates/people before period or report-owner selection. Absent means no cap. */
 export type JobDurationFilter = {maxDurationHours:number;excludedJobs:number};
 export interface JobProxyMttrDataset {
-  formatVersion:5; source:'alarm-jobs'; allowlist:string[]; revision?:string; durationFilter?:JobDurationFilter;
+  formatVersion:5; source:'alarm-jobs'|'alarm-tickets'; allowlist:string[]; revision?:string; durationFilter?:JobDurationFilter;
   /** Absent on historical AG reports: their aggregates must not be relabelled as AL. */
   alPolicy?:JobAlPolicy; alDiagnostics?:{missingALJobs:number; filteredOutJobs:number};
   /** Optional server hint. Older V5 snapshots may include the whole mapping catalogue here. */
@@ -126,7 +126,7 @@ export type JobProxyMttrStatus='available'|'invalid_range'|'no_dataset'|'alarm_r
 export interface JobProxyMttrComparison extends Omit<AlarmMttrComparison,'status'> {status:JobProxyMttrStatus}
 export interface JobProxyMttrPerson {assignee:string;rank:number|null;comparison:JobProxyMttrComparison}
 type ProxyInput=JobProxyMttrDataset|null|undefined;
-const isProxy=(d:ProxyInput):d is JobProxyMttrDataset=>d?.formatVersion===5&&d.source==='alarm-jobs';
+const isProxy=(d:ProxyInput):d is JobProxyMttrDataset=>d?.formatVersion===5&&(d.source==='alarm-jobs'||d.source==='alarm-tickets');
 export function getJobAlPolicy(data:ProxyInput):JobAlPolicy|null{
   return isProxy(data)?data.alPolicy??null:null;
 }
@@ -137,7 +137,7 @@ export function isLegacyJobProxyDataset(data:ProxyInput):boolean{
 export function getJobProxyAxis(data:ProxyInput):'AL'|'AG'{
   return isLegacyJobProxyDataset(data)?'AG':'AL';
 }
-const usableGroup=(day:JobProxyDay)=>Number.isSafeInteger(day.count)&&day.count>0&&Number.isFinite(day.totalSeconds)&&day.totalSeconds>0;
+const usableGroup=(day:JobProxyDay,allowZero=false)=>Number.isSafeInteger(day.count)&&day.count>0&&Number.isFinite(day.totalSeconds)&&(allowZero?day.totalSeconds>=0:day.totalSeconds>0);
 const asc=(a:string,b:string)=>a<b?-1:a>b?1:0;
 const blocked=(d:JobProxyMttrDataset)=>d.needsAlarmReimport&&d.totalJobs===0&&!(d.durationFilter?.excludedJobs);
 
@@ -153,7 +153,7 @@ function inComparisonPeriods(baseline?:MttrPeriod,current?:MttrPeriod):(date:str
 export function getJobProxyAssignees(data:ProxyInput,baseline?:MttrPeriod,current?:MttrPeriod):string[]{
   if(!isProxy(data)||blocked(data))return [];
   const included=inComparisonPeriods(baseline,current),names=new Set<string>();
-  for(const d of data.personDays)if(namedOwner(d.assignee)&&usableGroup(d)&&included(d.date))names.add(d.assignee);
+  for(const d of data.personDays)if(namedOwner(d.assignee)&&usableGroup(d,data?.source==='alarm-tickets')&&included(d.date))names.add(d.assignee);
   return [...names].sort(asc);
 }
 
@@ -175,25 +175,25 @@ export function selectJobProxyDays(data:ProxyInput,assignees?:JobProxyScope):Job
   const selected=assignees==null?null:new Set(assignees),daily=new Map<string,JobProxyDay>();
   if(selected?.size===0)return [];
   for(const d of data.personDays){
-    if(!namedOwner(d.assignee)||(selected&&!selected.has(d.assignee))||!usableGroup(d))continue;
+    if(!namedOwner(d.assignee)||(selected&&!selected.has(d.assignee))||!usableGroup(d,data?.source==='alarm-tickets'))continue;
     const sum=daily.get(d.date)??{date:d.date,count:0,totalSeconds:0};
     sum.count+=d.count;sum.totalSeconds+=d.totalSeconds;daily.set(d.date,sum);
   }
   return [...daily.values()].sort((a,b)=>asc(a.date,b.date));
 }
 
-function proxyAggregate(rows:JobProxyDay[],range:MttrPeriod):MttrAggregate{
+function proxyAggregate(rows:JobProxyDay[],range:MttrPeriod,allowZero=false):MttrAggregate{
   const out:MttrAggregate={...range,days:0,count:0,totalSeconds:0,meanSeconds:null};
   if(!isValidMttrPeriod(range))return out;
   out.days=(Date.parse(range.to+'T00:00:00Z')-Date.parse(range.from+'T00:00:00Z'))/86_400_000+1;
-  for(const d of rows)if(d.date>=range.from&&d.date<=range.to&&usableGroup(d)){
+  for(const d of rows)if(d.date>=range.from&&d.date<=range.to&&usableGroup(d,allowZero)){
     out.count+=d.count;out.totalSeconds+=d.totalSeconds;
   }
   if(out.count)out.meanSeconds=out.totalSeconds/out.count;
   return out;
 }
 function compareProxyDays(data:ProxyInput,rows:JobProxyDay[],base:MttrPeriod,cur:MttrPeriod):JobProxyMttrComparison{
-  const baseline=proxyAggregate(rows,base),current=proxyAggregate(rows,cur);
+  const baseline=proxyAggregate(rows,base,data?.source==='alarm-tickets'),current=proxyAggregate(rows,cur,data?.source==='alarm-tickets');
   const valid=baseline.days>0&&current.days>0;
   let status:JobProxyMttrStatus='available';
   if(!valid)status='invalid_range';
@@ -235,7 +235,7 @@ export function rankJobProxyMttr(data:ProxyInput,baseline:MttrPeriod,current:Mtt
   const selected=assignees==null?null:new Set(assignees),grouped=new Map<string,JobProxyDay[]>();
   const included=inComparisonPeriods(baseline,current);
   for(const d of data.personDays){
-    if(!namedOwner(d.assignee)||(selected&&!selected.has(d.assignee))||!usableGroup(d)||!included(d.date))continue;
+    if(!namedOwner(d.assignee)||(selected&&!selected.has(d.assignee))||!usableGroup(d,data?.source==='alarm-tickets')||!included(d.date))continue;
     const bucket=grouped.get(d.assignee);if(bucket)bucket.push(d);else grouped.set(d.assignee,[d]);
   }
   const rows:JobProxyMttrPerson[]=[...grouped].map(([assignee,days])=>({assignee,rank:null,comparison:compareProxyDays(data,days,baseline,current)}));

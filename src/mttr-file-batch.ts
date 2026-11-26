@@ -21,7 +21,7 @@ function checkReceipt(dataset:JobProxyMttrDataset,file:File,source:ImportSource)
       valid=source==='alarm'&&count(info.addedRows)&&info.validRows>0&&info.addedRows+info.duplicateRows===info.validRows;
     }
   }
-  if(!valid||dataset?.formatVersion!==5||dataset.source!=='alarm-jobs'||
+  if(!valid||dataset?.formatVersion!==5||!['alarm-jobs','alarm-tickets'].includes(dataset.source)||
       !policy||!['all','include','exclude'].includes(policy.mode)||!Array.isArray(policy.names)||
       !policy.names.every(n=>typeof n==='string')||!Array.isArray(dataset.allowlist)||
       !Array.isArray(dataset.days)||!Array.isArray(dataset.personDays)||

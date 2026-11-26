@@ -26,10 +26,11 @@ from ai_service import AiError, AiService, make_prompt
 from mttr_import import stage_mttr, finish_dataset, aggregate_tickets, validate_dataset, MttrImportError
 from job_mttr_import import stage_pair, joined_aggregates, duration_groups, finish_pair, validate_v3, RADIO
 import alarm_mttr
+import ticket_mttr
 from mttr_uploads import AlarmJobUploads, AlarmUploads, MttrUploads, MttrUploadError, CHUNK_SIZE, DEFAULT_MAX_FILE_BYTES
 
 ROOT = Path(__file__).resolve().parent
-APP_VERSION = '2.4.2'
+APP_VERSION = '2.5.0'
 DEFAULT_PRESETS = ['Help me analyze this ticket', 'Which cell is faulty?']
 LOG_FIELDS = ['taskId', 'clientId', 'question', 'time', 'date', 'answer', 'scene']
 IMAGE_NAME = re.compile(r'^[0-9a-f]{32}\.(png|jpg|gif|webp)$')
@@ -52,7 +53,7 @@ CREATE INDEX IF NOT EXISTS mttr_jobs_tt ON mttr_jobs(ttId);
 CREATE TABLE IF NOT EXISTS mttr_tickets (ticketId TEXT PRIMARY KEY, createdAt TEXT NOT NULL, closedAt TEXT NOT NULL, durationSeconds REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS mttr_dataset (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS history (id TEXT PRIMARY KEY, name TEXT NOT NULL, createdAt TEXT NOT NULL, added INTEGER NOT NULL DEFAULT 0, duplicates INTEGER NOT NULL DEFAULT 0, rejected INTEGER NOT NULL DEFAULT 0, complete INTEGER NOT NULL DEFAULT 0);
-""" + alarm_mttr.ALARM_SCHEMA
+""" + alarm_mttr.ALARM_SCHEMA + ticket_mttr.SCHEMA
 
 class ApiError(Exception):
     def __init__(self, status, message, details=None):
@@ -166,6 +167,8 @@ class Store:
         with self.connect() as db:
             db.executescript(SCHEMA)
             db.execute('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)', ('presets', json.dumps(DEFAULT_PRESETS)))
+        self.ticket_alarm_uploads = AlarmUploads(self.root / '.ticket-alarm-uploads',max_file_bytes=mttr_max_file_bytes)
+        self.ticket_job_uploads = AlarmJobUploads(self.root / '.ticket-job-uploads',max_file_bytes=mttr_max_file_bytes)
         self.alarm_job_uploads = AlarmJobUploads(self.root / '.alarm-job-uploads',max_file_bytes=mttr_max_file_bytes)
         self.alarm_uploads = AlarmUploads(self.root / '.alarm-uploads',max_file_bytes=mttr_max_file_bytes)
         self.mttr_uploads = MttrUploads(self.root / '.mttr-uploads',max_file_bytes=mttr_max_file_bytes)
@@ -193,6 +196,26 @@ class Store:
                     'dailySummaries': [dict(r) for r in db.execute('SELECT date,title,zh,en,createdAt,updatedAt FROM daily_summaries ORDER BY date DESC')],
                     'hasLegacyMttr': bool(db.execute('SELECT EXISTS(SELECT 1 FROM mttr_dataset)').fetchone()[0]),
                     'total': db.execute('SELECT count(*) FROM logs').fetchone()[0]}
+
+    def ticket_operation(self, operation, *args):
+        try:
+            with self.lock, self.connect() as db:
+                return operation(db, *args)
+        except (MttrImportError, ValueError) as exc:
+            raise ApiError(400, str(exc), getattr(exc, 'details', None)) from exc
+
+    def import_ticket_file(self, content, filename, source, allowlist=None):
+        try:
+            with ticket_mttr.stage_import(content, filename, source) as staged:
+                return self.ticket_operation(ticket_mttr.merge_import, staged, source, allowlist)
+        except MttrImportError as exc:
+            raise ApiError(400, str(exc), exc.details) from exc
+
+    def import_ticket_alarms(self, content, filename, allowlist):
+        return self.import_ticket_file(content, filename, 'alarm', allowlist)
+
+    def import_ticket_jobs(self, content, filename):
+        return self.import_ticket_file(content, filename, 'job')
 
     def get_alarm_mttr(self, max_duration_hours=None):
         try:
@@ -808,7 +831,7 @@ class Store:
                 required_tables = {'logs', 'settings', 'groups', 'feedback', 'history'}
                 tables = {r['name'] for r in schema if r['type'] == 'table'}
                 # Legacy backups may omit either of the subsequently added tables.
-                if not required_tables <= tables or not tables <= required_tables | {'failure_notes', 'ai_reports', 'daily_summaries', 'site_visits', 'mttr_dataset', 'mttr_tickets', 'mttr_tt', 'mttr_jobs'} | alarm_mttr.ALARM_TABLES or any(r['type'] not in ('table', 'index') or 'VIRTUAL' in (r['sql'] or '').upper() for r in schema):
+                if not required_tables <= tables or not tables <= required_tables | {'failure_notes', 'ai_reports', 'daily_summaries', 'site_visits', 'mttr_dataset', 'mttr_tickets', 'mttr_tt', 'mttr_jobs'} | alarm_mttr.ALARM_TABLES | ticket_mttr.TABLES or any(r['type'] not in ('table', 'index') or 'VIRTUAL' in (r['sql'] or '').upper() for r in schema):
                     raise ApiError(400, 'Backup database contains unsupported schema objects.')
                 if 'failure_notes' in tables and {r['name'] for r in source.execute('PRAGMA table_info(failure_notes)')} != {'taskId', 'reason', 'updatedAt'}:
                     raise ApiError(400, 'Backup failure reason columns are invalid.')
@@ -832,6 +855,7 @@ class Store:
                     dest.executescript(SCHEMA)
                     try:
                         alarm_mttr.restore_tables(source, dest, tables)
+                        ticket_mttr.restore_tables(source, dest, tables)
                     except MttrImportError as exc:
                         raise ApiError(400, str(exc), exc.details) from exc
                     mttr_snapshot = None
@@ -1088,7 +1112,7 @@ class Handler(BaseHTTPRequestHandler):
             url = urlsplit(self.path)
             path = unquote(url.path)
             params = parse_qs(url.query)
-            if path == '/api/mttr/alarms':
+            if path in ('/api/mttr/alarms','/api/mttr/tickets'):
                 query=parse_qs(url.query,keep_blank_values=True)
                 if set(query)-{'maxDurationHours'} or len(query.get('maxDurationHours',[]))>1:
                     raise ApiError(400,'Specify at most one maxDurationHours filter.')
@@ -1098,6 +1122,8 @@ class Handler(BaseHTTPRequestHandler):
                     if not re.fullmatch(r'(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?',value):
                         raise ApiError(400,'maxDurationHours must be a finite positive number of hours.')
                     hours=float(value)
+                if path == '/api/mttr/tickets':
+                    return self.json(self.server.store.ticket_operation(ticket_mttr.get_dataset, hours))
                 return self.json(self.server.store.get_alarm_mttr(hours))
             if path == '/api/mttr/jobs':
                 audit_params=parse_qs(url.query,keep_blank_values=True)
@@ -1201,6 +1227,26 @@ class Handler(BaseHTTPRequestHandler):
             self.check_origin()
             path = urlsplit(self.path).path
             store = self.server.store
+            ticket_routes = {
+                '/api/mttr/tickets/details': ticket_mttr.list_details,
+                '/api/mttr/tickets/allowlist': ticket_mttr.update_allowlist,
+                '/api/mttr/tickets/al-policy': ticket_mttr.update_policy,
+            }
+            if path in ticket_routes:
+                return self.json(store.ticket_operation(ticket_routes[path], self.json_body()))
+            if path in ('/api/mttr/tickets/uploads','/api/mttr/tickets/job-uploads'):
+                manager = store.ticket_alarm_uploads if path.endswith('/uploads') else store.ticket_job_uploads
+                return self.json(manager.create(self.json_body()))
+            ticket_upload = re.fullmatch(r'/api/mttr/tickets/(uploads|job-uploads)/([0-9a-f]{32})/(alarm|job|import)',path)
+            if ticket_upload:
+                kind,upload_id,operation = ticket_upload.groups()
+                source = 'alarm' if kind == 'uploads' else 'job'
+                manager = store.ticket_alarm_uploads if source == 'alarm' else store.ticket_job_uploads
+                if operation == 'import':
+                    importer = store.import_ticket_alarms if source == 'alarm' else store.import_ticket_jobs
+                    return self.json(manager.import_file(upload_id,self.json_body(),importer))
+                if operation != source:raise ApiError(400,'Invalid upload source.')
+                return self.file_chunk(manager,upload_id,source)
             if path == '/api/mttr/uploads':
                 return self.json(store.mttr_uploads.create(self.json_body()))
             upload = re.fullmatch(r'/api/mttr/uploads/([0-9a-f]{32})/(tt|job|import)',path)
@@ -1297,6 +1343,14 @@ class Handler(BaseHTTPRequestHandler):
             url = urlsplit(self.path)
             params = parse_qs(url.query)
             store = self.server.store
+            ticket_upload = re.fullmatch(r'/api/mttr/tickets/(uploads|job-uploads)/([0-9a-f]{32})',url.path)
+            if ticket_upload:
+                kind,upload_id = ticket_upload.groups()
+                manager = store.ticket_alarm_uploads if kind == 'uploads' else store.ticket_job_uploads
+                return self.json(manager.cancel(upload_id))
+            if url.path in ('/api/mttr/tickets/imported-alarms','/api/mttr/tickets/imported-jobs'):
+                source = 'alarm' if url.path.endswith('imported-alarms') else 'job'
+                return self.json(store.ticket_operation(ticket_mttr.clear,source))
             alarm_upload = re.fullmatch(r'/api/mttr/alarms/uploads/([0-9a-f]{32})', url.path)
             if alarm_upload:
                 return self.json(store.alarm_uploads.cancel(alarm_upload[1]))

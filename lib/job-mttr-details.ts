@@ -56,11 +56,11 @@ function checkPagination(offset: number, limit: number) {
     throw new Error('工单明细分页无效 / Invalid Job detail page')
 }
 
-function isRow(row: unknown): row is JobProxyDetailRow {
+function isRow(row: unknown, allowZero = false): row is JobProxyDetailRow {
   if (row == null || typeof row !== 'object') return false
   const value = row as Partial<JobProxyDetailRow>
   return typeof value.jobId === 'string' && value.jobId.length > 0 && typeof value.assignee === 'string' &&
-    isDate(value.date) && typeof value.seconds === 'number' && Number.isFinite(value.seconds) && value.seconds > 0 &&
+    isDate(value.date) && typeof value.seconds === 'number' && Number.isFinite(value.seconds) && (allowZero ? value.seconds >= 0 : value.seconds > 0) &&
     (value.alPerson === undefined || (value.alPerson === value.assignee && value.alPerson.trim().length > 0)) &&
     (value.alarmId === undefined || typeof value.alarmId === 'string') &&
     (value.alarmCount === undefined || (Number.isSafeInteger(value.alarmCount) && value.alarmCount > 0))
@@ -153,7 +153,7 @@ export function applyOfflineJobDurationFilter(
   if (!data)return null
   if (data.durationFilter)throw oldSnapshot() // Reapplication must begin with the original population.
   if (maxDurationHours==null)return data
-  if (!Array.isArray(rows) || data.source!=='alarm-jobs' || data.formatVersion!==5)throw oldSnapshot()
+  if (!Array.isArray(rows) || !['alarm-jobs','alarm-tickets'].includes(data.source) || data.formatVersion!==5)throw oldSnapshot()
 
   // Old V5 summaries may contain unassigned Jobs; only the named per-person aggregates
   // define the denominator, as on the screen. A date/owner/total check prevents partial or
@@ -173,7 +173,7 @@ export function applyOfflineJobDurationFilter(
   let retained=0,removed=0,keptAlarmCount=0,removedAlarmCount=0,unknownKept=0,unknownRemoved=0
   const seen=new Set<string>()
   for(const d of rows){
-    if(!isRow(d)||seen.has(d.jobId))throw oldSnapshot()
+    if(!isRow(d,data.source==='alarm-tickets')||seen.has(d.jobId))throw oldSnapshot()
     seen.add(d.jobId)
     if(!d.assignee.trim())continue
     const source=base.get(d.date)?.get(d.assignee)

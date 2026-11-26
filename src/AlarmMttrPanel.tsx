@@ -35,7 +35,7 @@ function scopeLabel(selected:string[]|null,t:Translate,legacy:boolean){
   if(!selected.length)return t('未选择人员','No assignees selected');
   return selected.join(t('、',', '));
 }
-function AssigneeScope({t,names,selected,onChange,emptyNote,validDates,legacy}:{legacy:boolean;t:Translate;names:string[];selected:string[]|null;onChange:(v:string[]|null)=>void;emptyNote:string;validDates:boolean}){
+export function AssigneeScope({t,names,selected,onChange,emptyNote,validDates,legacy}:{legacy:boolean;t:Translate;names:string[];selected:string[]|null;onChange:(v:string[]|null)=>void;emptyNote:string;validDates:boolean}){
   const [query,setQuery]=useState(''),[limit,setLimit]=useState(40);
   const [paste,setPaste]=useState(''),[outcome,setOutcome]=useState<{options:string[];matched:string[];ignored:string[]}|null>(null);
   const pastedNames=useMemo(()=>[...new Set(paste.split(/[,，、;；\r\n]+/).map(n=>n.trim()).filter(Boolean))],[paste]);

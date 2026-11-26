@@ -2,6 +2,7 @@ import type {AlarmMttrDataset,JobProxyMttrDataset} from '../lib/alarm-mttr';
 type Language = 'zh' | 'en';
 type MutableSnapshot = Record<string, unknown> & {
   demo?: boolean;
+  ticketMttr?:import('./ticket-mttr').TicketSnapshot|null;
   alarmJobMttr?:JobProxyMttrDataset|null;
   /** Applied comparison preference; the snapshot still contains all eligible Job winners. */
   jobMaxDurationHours?:number;
@@ -106,7 +107,7 @@ export async function downloadOfflineReport(snapshot: unknown, lang: Language): 
   }
   verifyAssets(assets.js, assets.css, lang);
 
-  if (copy.demo) {delete copy.jobMaxDurationHours;copy.alarmMttr=null;copy.alarmJobMttr=null;copy.selectedAssignees=null;copy.detailFocusPerson=null;copy.jobMttrRows=[];}
+  if (copy.demo) {copy.ticketMttr=null;delete copy.jobMaxDurationHours;copy.alarmMttr=null;copy.alarmJobMttr=null;copy.selectedAssignees=null;copy.detailFocusPerson=null;copy.jobMttrRows=[];}
   if (copy.demo && copy.state) {
     // A synthetic preview must never carry production screenshots into a file.
     copy.state.feedback = [];

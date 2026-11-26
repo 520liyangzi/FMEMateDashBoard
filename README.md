@@ -229,7 +229,7 @@ Excel 单元格有文本长度上限。超过上限的完整 Answer 等文本会
 
 ## 更新到当前版本
 
-保留原目录的 `data/`，覆盖程序文件和完整 `dist/` 后重启服务即可，无需重新导入日志。旧的离线 HTML 是固定快照，更新统计口径后需要重新导出。当前版本：**2.4.2**。升级到 2.4.0 后已有统计可继续查看。要按 Alarm SN 对历史告警去重，重传带 SN 的原告警文件，或单独清空告警后重导完整数据。旧版 Job 人员表只保存了 AG，无法还原 AL。从 2.1.x 升级后，需要重新导入原始 Job 人员工作簿一次；已导入并关联 Job ID 的告警无须重传。从 2.0 升级的旧告警还需重传原文件，才能恢复 Job ID。1.x 的 TT/Job 旧指标不能合并进新指标。已有的 App 使用日志、留存数据和日报无需重新上传。
+保留原目录的 `data/`，覆盖程序文件和完整 `dist/` 后重启服务即可，无需重新导入日志。旧的离线 HTML 是固定快照，更新统计口径后需要重新导出。当前版本：**2.5.0**。升级到 2.4.0 后已有统计可继续查看。要按 Alarm SN 对历史告警去重，重传带 SN 的原告警文件，或单独清空告警后重导完整数据。旧版 Job 人员表只保存了 AG，无法还原 AL。从 2.1.x 升级后，需要重新导入原始 Job 人员工作簿一次；已导入并关联 Job ID 的告警无须重传。从 2.0 升级的旧告警还需重传原文件，才能恢复 Job ID。1.x 的 TT/Job 旧指标不能合并进新指标。已有的 App 使用日志、留存数据和日报无需重新上传。
 
 遇到接口 500 时，启动窗口会显示异常类型、出错文件与行号；`NameError` 还会显示未定义的 Python 变量名。诊断不打印请求内容、源码行、局部变量或原始异常消息。排查时保留这些定位行即可，历史日期的 Line group 人数支持补录和同日更新。
 
@@ -358,3 +358,29 @@ The usage and DAU charts share an inclusive From–To selector. They follow the 
 An optional **Exclude weekends** checkbox removes Saturday/Sunday points from both charts and their Excel data. It uses the date shown in the source log, without timezone shifts; the selection is captured in offline reports.
 
 可勾选“排除周末”：按日志中的自然日期剔除周六、周日，仅影响两张趋势图及对应 Excel 数据，并在离线报表中保留选项。
+
+
+## Ticket MTTR（Job 报告时间口径）
+
+2.5.0 新增独立的 **Ticket MTTR** 页签。进入该页签导入原始告警和 Job 文件，可多选、重复导入、分别清空后重导。此前导入的数据没有保存本口径需要的全部字段，因此首次使用须在新页签导入文件。
+
+| 文件 | 列 | 用途 |
+| --- | --- | --- |
+| 告警 | A | Alarm SN，跨文件去重 |
+| 告警 | B | 告警 ID，核对白名单 |
+| 告警 | AD | Ticket ID，关联 Job 的 tt_id |
+| Job | B | tt_id，将多条 Job 归并为一个 ticket |
+| Job | C | jb_id，跨文件去重，同一 ID 以最后导入记录为准 |
+| Job | G | jb_create_date，创建时间 |
+| Job | H | jb_report_date，报告时间 |
+| Job | AL | 最长耗时记录的人员归属 |
+
+每条 Job 的耗时为 **jb_report_date − jb_create_date**。同一 tt_id 取最长有效耗时作为该 ticket 的 MTTR，并使用这条记录的 AL 人员和创建日期进行人员筛选与日期分期。最长耗时并列时先取创建时间最早的记录，再按 jb_id 排序确定。缺失或无效时间、负耗时的 Job 记录不参与取最大值，零耗时有效。最长记录 AL 为空的 ticket 不纳入。
+
+Ticket 必须至少关联一条告警，且**所有关联告警 ID 均在白名单内**。任一白名单外或空 ID 告警都会排除整个 ticket。核对时包含未清除告警，使用完整已导入告警集合，不按告警时间或持续时长裁剪。请导入 ticket 的完整告警记录。没有 Alarm SN 的行使用完整行指纹去重，缺少 ticket ID 的行显示在导入统计中。
+
+在全量 Job 中选出最长记录后，再应用 AL 名单、报表人员、日期和时长上限。超过上限的整个 ticket 排除，等于上限时保留。每期平均 MTTR 为有效 ticket 总时长除以 ticket 数。提升率为（基准期均值 − 对比期均值）÷ 基准期均值 × 100%。基准均值为零或任一期无 ticket 时不计算提升率。
+
+支持两期日期、3/7 天快捷对比、AL 名单包含/排除、搜索与粘贴人员、多选人员、四列排行、按人查看两期明细、Excel、打印及离线 HTML。Excel 包含对比、人员排行、两期明细和计算规则，完整报表导出也会增加这些独立 sheet。离线快照保存全部通过白名单及已保存 AL 规则的 ticket，可继续调整日期、报表人员和时长上限。完整备份包含本页原始数据及配置。
+
+The new **Ticket MTTR** tab uses the longest valid `jb_report_date − jb_create_date` interval per `tt_id`. The winning Job supplies the AL person and creation date. Every alarm linked through column AD must have its column B alarm ID in the allowlist. Check the full imported alarm set, including uncleared alarms. An unmatched ticket or any non-allowlisted/blank alarm ID excludes the ticket. Import the source files in the new tab to supply the required fields. Personnel and duration filters apply after choosing the longest Job. Both periods, ranking, detail export and offline reports use the same ticket-weighted mean.
