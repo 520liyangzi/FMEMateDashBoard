@@ -69,8 +69,8 @@ function DetailPeriod({t,data,assignees,api,offline,offlineRows,formatDuration,t
     :mismatch?<p className="job-detail-state" role="alert">{offline?t('快照中的明细与汇总不一致，请重新导出。','Snapshot details do not match the totals. Export a new snapshot.'):t('数据已更新。请刷新报表，重新查看汇总与明细。','Data has changed. Refresh the report to see the latest totals and details.')}</p>
     :!response?<p className="job-detail-state" role="status">{t('正在加载工单…','Loading Jobs…')}</p>
     :<>
-      <div className="job-detail-rows"><table aria-label={title}><thead><tr><th scope="col">Job ID</th><th scope="col">{getJobProxyAxis(data)==='AG'?t('历史人员','Historical assignee'):t('AL 人员','AL person')}</th><th scope="col">{t('最长告警日期','Longest alarm date')}</th><th scope="col">MTTR <small>({t('时:分:秒','h:mm:ss')})</small></th></tr></thead>
-        <tbody>{response.rows.map(r=><tr key={r.jobId}><th scope="row">{r.jobId}</th><td>{getJobProxyAxis(data)==='AG'?r.assignee:(r.alPerson??r.assignee)}</td><td>{r.date}</td><td>{formatDuration(r.seconds)}</td></tr>)}</tbody></table></div>
+      <div className="job-detail-rows"><table aria-label={title}><thead><tr><th scope="col">Job ID</th><th scope="col">{getJobProxyAxis(data)==='AG'?t('历史人员','Historical assignee'):t('AL 人员','AL person')}</th><th scope="col">MTTR <small>({t('时:分:秒','h:mm:ss')})</small></th></tr></thead>
+        <tbody>{response.rows.map(r=><tr key={r.jobId}><th scope="row">{r.jobId}</th><td>{getJobProxyAxis(data)==='AG'?r.assignee:(r.alPerson??r.assignee)}</td><td>{formatDuration(r.seconds)}</td></tr>)}</tbody></table></div>
       <div className="job-detail-pages"><small aria-live="polite">{pageInfo}</small><div className="screen-only">
         <button type="button" aria-label={`${title} · ${t('上一页','Previous page')}`} className="btn" disabled={index===0} onClick={()=>setPage(index-1)}><ChevronLeft size={15}/></button>
         <button type="button" aria-label={`${title} · ${t('下一页','Next page')}`} className="btn" disabled={index>=lastPage} onClick={()=>setPage(index+1)}><ChevronRight size={15}/></button></div></div>
@@ -145,7 +145,7 @@ export default function JobMttrDetails({onExport,report,availablePeople=[],focus
   const include=(label:string,period:MttrAggregate)=><DetailPeriod
     key={JSON.stringify([label,period.from,period.to,scopeKey])} {...common} title={label} period={period}/>;
   return <section id="job-mttr-details" tabIndex={-1} className="job-detail-section" aria-label={t('工单明细','Job details')}>
-    <header className="job-detail-heading"><div><h3>{t('工单明细','Job details')}</h3><p className="alarm-note">{t('每行是一个计入平均值的工单，日期取自其最长有效告警的 K 列。','Each row is one Job used in the mean. Its date comes from column K of its longest eligible alarm.')}</p></div>
+    <header className="job-detail-heading"><div><h3>{t('工单明细','Job details')}</h3><p className="alarm-note">{t('每行是一个计入平均值的工单，MTTR 取该工单最长有效告警的持续时长。','Each row is one Job used in the mean. Its MTTR is the duration of its longest eligible alarm.')}</p></div>
       {onExport&&(!common.offline||common.offlineRows)&&<button className="btn screen-only" type="button" disabled={exporting||!report.baseline.count&&!report.current.count} onClick={async()=>{setExporting(true);try{await onExport()}finally{setExporting(false)}}}><Download size={15}/>{exporting?t('正在导出…','Exporting…'):focusPerson!==null?t('导出此人明细','Export this person’s details'):t('导出完整明细','Export all detail rows')}</button>}
     </header>
     <PersonControl t={t} legacy={legacy} availablePeople={availablePeople} focusPerson={focusPerson} onFocusPersonChange={onFocusPersonChange}/>
