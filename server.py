@@ -30,7 +30,7 @@ import ticket_mttr
 from mttr_uploads import AlarmJobUploads, AlarmUploads, MttrUploads, MttrUploadError, CHUNK_SIZE, DEFAULT_MAX_FILE_BYTES
 
 ROOT = Path(__file__).resolve().parent
-APP_VERSION = '2.5.1'
+APP_VERSION = '2.5.2'
 DEFAULT_PRESETS = ['Help me analyze this ticket', 'Which cell is faulty?']
 LOG_FIELDS = ['taskId', 'clientId', 'question', 'time', 'date', 'answer', 'scene']
 IMAGE_NAME = re.compile(r'^[0-9a-f]{32}\.(png|jpg|gif|webp)$')
@@ -166,6 +166,7 @@ class Store:
         self.ai = AiService(self.root)
         with self.connect() as db:
             db.executescript(SCHEMA)
+            ticket_mttr.upgrade(db)
             db.execute('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)', ('presets', json.dumps(DEFAULT_PRESETS)))
         self.ticket_alarm_uploads = AlarmUploads(self.root / '.ticket-alarm-uploads',max_file_bytes=mttr_max_file_bytes)
         self.ticket_job_uploads = AlarmJobUploads(self.root / '.ticket-job-uploads',max_file_bytes=mttr_max_file_bytes)

@@ -1,4 +1,4 @@
-"""Ticket MTTR from the longest Job report-create interval and ALL linked alarm IDs."""
+"""Per-Job report-create MTTR, joined through C -> AE and checked against all alarms."""
 from contextlib import contextmanager, closing
 from datetime import datetime, timezone, date
 import hashlib
@@ -13,17 +13,23 @@ from mttr_import import MttrImportError
 
 TABLE_COLUMNS = {
     'ticket_report_alarms': ('signature', 'ticket_id', 'alarm_id'),
+    'ticket_report_job_alarms': ('signature', 'job_id', 'alarm_id'),
     'ticket_report_jobs': ('job_id', 'ticket_id', 'created_at', 'reported_at', 'seconds', 'assignee', 'person_key'),
+    'ticket_report_time_issues': ('job_id', 'reason'),
     'ticket_report_allowlist': ('alarm_id',),
     'ticket_report_names': ('person_key', 'name'),
     'ticket_report_settings': ('key', 'value'),
 }
+TIME_ISSUES = {'missing_report','missing_create','invalid_date','negative_duration'}
 TABLES = set(TABLE_COLUMNS) | {'ticket_report_winners'}
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS ticket_report_alarms(signature TEXT PRIMARY KEY,ticket_id TEXT NOT NULL,alarm_id TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ticket_report_alarm_ticket ON ticket_report_alarms(ticket_id);
+CREATE TABLE IF NOT EXISTS ticket_report_job_alarms(signature TEXT PRIMARY KEY,job_id TEXT NOT NULL,alarm_id TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ticket_report_alarm_job ON ticket_report_job_alarms(job_id);
 CREATE TABLE IF NOT EXISTS ticket_report_jobs(job_id TEXT PRIMARY KEY,ticket_id TEXT NOT NULL,created_at TEXT NOT NULL,reported_at TEXT NOT NULL,seconds REAL,assignee TEXT NOT NULL,person_key TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ticket_report_job_ticket ON ticket_report_jobs(ticket_id);
+CREATE TABLE IF NOT EXISTS ticket_report_time_issues(job_id TEXT PRIMARY KEY,reason TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ticket_report_allowlist(alarm_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS ticket_report_names(person_key TEXT PRIMARY KEY,name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ticket_report_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
@@ -44,22 +50,25 @@ def save_setting(db, key, value):
 
 def refresh(db):
     db.execute('DELETE FROM ticket_report_winners')
-    # Decide alarm eligibility over the full ledger, before dates/person/duration filters.
+    # Keep the existing cache schema for backups, with one key per Job in this version.
     db.execute('''INSERT INTO ticket_report_winners
         WITH alarm_sets AS (
-            SELECT a.ticket_id,count(*) AS alarm_count,
+            SELECT a.job_id,count(*) AS alarm_count,
                    sum(CASE WHEN w.alarm_id IS NULL THEN 1 ELSE 0 END) AS outside
-            FROM ticket_report_alarms a LEFT JOIN ticket_report_allowlist w USING(alarm_id)
-            GROUP BY a.ticket_id
-        ), ranked AS (
-            SELECT j.*,row_number() OVER(PARTITION BY ticket_id
-                ORDER BY seconds DESC,created_at ASC,job_id ASC) AS position
-            FROM ticket_report_jobs j WHERE seconds IS NOT NULL
+            FROM ticket_report_job_alarms a LEFT JOIN ticket_report_allowlist w USING(alarm_id)
+            GROUP BY a.job_id
         )
-        SELECT r.ticket_id,r.job_id,substr(r.created_at,1,10),r.seconds,a.alarm_count
-        FROM ranked r JOIN alarm_sets a USING(ticket_id)
-        WHERE r.position=1 AND a.outside=0''')
+        SELECT j.job_id,j.job_id,substr(j.created_at,1,10),j.seconds,a.alarm_count
+        FROM ticket_report_jobs j JOIN alarm_sets a USING(job_id)
+        WHERE j.seconds IS NOT NULL AND a.outside=0''')
     db.execute("INSERT OR REPLACE INTO ticket_report_settings VALUES('revision',lower(hex(randomblob(16))))")
+    save_setting(db,'calculation','job-report-v2')
+
+
+def upgrade(db):
+    # Old AD-based alarm rows lack AE. Retain them for backup, then request the source file.
+    if setting(db,'calculation') != 'job-report-v2':
+        refresh(db)
 
 
 @contextmanager
@@ -67,7 +76,7 @@ def stage_import(content, filename, source):
     """Stage the entire input on disk, including unknown alarm IDs and invalid Job times."""
     with tempfile.TemporaryDirectory(prefix='fmemate-ticket-') as tmp, closing(sqlite3.connect(tmp+'/stage.db')) as staged:
         staged.executescript(SCHEMA)
-        table = 'ticket_report_alarms' if source == 'alarm' else 'ticket_report_jobs'
+        table = 'ticket_report_job_alarms' if source == 'alarm' else 'ticket_report_jobs'
         stats = dict.fromkeys(('sourceRows','validRows','missingJobIds','missingAlarmIds','missingAlarmSN',
                                'missingAssignees','invalidDates','negativeDurations','duplicateRows','addedRows'),0)
         with _rows(content, filename) as (name, meta, rows):
@@ -76,8 +85,8 @@ def stage_import(content, filename, source):
                 if row['_row'] == 1:
                     continue
                 stats['sourceRows'] += 1
-                ticket = _job_key(row.get('AD' if source == 'alarm' else 'B',''))
-                if not _valid_value(ticket):
+                job = _job_key(row.get('AE' if source == 'alarm' else 'C',''))
+                if not _valid_value(job):
                     stats['missingJobIds'] += 1
                     continue
                 if source == 'alarm':
@@ -92,23 +101,34 @@ def stage_import(content, filename, source):
                         stats['missingAlarmSN'] += 1
                         values = {k:v for k,v in row.items() if not k.startswith('_')}
                         signature = 'row:'+hashlib.sha256(json.dumps(values,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
-                    staged.execute('INSERT OR REPLACE INTO ticket_report_alarms VALUES(?,?,?)',(signature,ticket,alarm))
+                    staged.execute('INSERT OR REPLACE INTO ticket_report_job_alarms VALUES(?,?,?)',(signature,job,alarm))
                 else:
-                    job = _job_key(row.get('C',''))
-                    if not _valid_value(job):
-                        stats['missingJobIds'] += 1
-                        continue
+                    ticket = _job_key(row.get('B',''))
+                    if not _valid_value(ticket):
+                        ticket = ''
                     created = _occurrence(row.get('G',''),meta['date1904'])
                     reported = _occurrence(row.get('H',''),meta['date1904'])
                     seconds = None
+                    reason = ''
+                    if not str(row.get('H','')).strip():
+                        reason = 'missing_report'
+                    elif not str(row.get('G','')).strip():
+                        reason = 'missing_create'
+                    elif created is None or reported is None:
+                        reason = 'invalid_date'
                     if created is None or reported is None:
                         stats['invalidDates'] += 1
                     else:
                         delta = (reported-created).total_seconds()
                         if delta < 0:
                             stats['negativeDurations'] += 1
+                            reason = 'negative_duration'
                         else:
                             seconds = delta
+                    if reason:
+                        staged.execute('INSERT OR REPLACE INTO ticket_report_time_issues VALUES(?,?)',(job,reason))
+                    else:
+                        staged.execute('DELETE FROM ticket_report_time_issues WHERE job_id=?',(job,))
                     person = _display_name(row.get('AL',''))
                     if not _valid_value(person):
                         person = ''
@@ -120,18 +140,21 @@ def stage_import(content, filename, source):
         unique = staged.execute(f'SELECT count(*) FROM {table}').fetchone()[0]
         stats['duplicateRows'] = stats['validRows']-unique
         if not unique:
-            raise MttrImportError('没有可关联的记录，请核对 ticket ID 和 jb_id 列。 / No linked rows. Check ticket ID and jb_id columns.', stats)
+            raise MttrImportError('没有可关联的记录，请核对 Job C 列与告警 AE 列的 jb_id。 / No linked rows. Check Job C and alarm AE job IDs.', stats)
         yield stats, staged
 
 
 def merge_import(db, staged, source, allowlist=None):
     stats, incoming = staged
     stats = dict(stats)
-    table = 'ticket_report_alarms' if source == 'alarm' else 'ticket_report_jobs'
+    table = 'ticket_report_job_alarms' if source == 'alarm' else 'ticket_report_jobs'
     columns = TABLE_COLUMNS[table]
     previous = db.execute(f'SELECT count(*) FROM {table}').fetchone()[0]
     db.executemany(f'INSERT OR REPLACE INTO {table} VALUES({",".join("?" for _ in columns)})',
                    incoming.execute(f'SELECT {",".join(columns)} FROM {table} ORDER BY rowid'))
+    if source == 'job':
+        db.executemany('DELETE FROM ticket_report_time_issues WHERE job_id=?',incoming.execute('SELECT job_id FROM ticket_report_jobs'))
+        db.executemany('INSERT INTO ticket_report_time_issues VALUES(?,?)',incoming.execute('SELECT job_id,reason FROM ticket_report_time_issues'))
     added = db.execute(f'SELECT count(*) FROM {table}').fetchone()[0]-previous
     unique = incoming.execute(f'SELECT count(*) FROM {table}').fetchone()[0]
     stats['addedRows'] = added
@@ -207,22 +230,33 @@ def get_dataset(db, max_duration_hours=None):
     uncapped_query, uncapped_values = cohort(db)
     named = db.execute('SELECT count(*)'+uncapped_query,uncapped_values).fetchone()[0]
     missing = db.execute("SELECT count(*) FROM ticket_report_winners JOIN ticket_report_jobs USING(job_id) WHERE person_key=''").fetchone()[0]
-    diagnostics = dict(
-        noAlarms=db.execute('SELECT count(DISTINCT ticket_id) FROM ticket_report_jobs j WHERE NOT EXISTS(SELECT 1 FROM ticket_report_alarms a WHERE a.ticket_id=j.ticket_id)').fetchone()[0],
-        outsideAllowlist=db.execute('''SELECT count(DISTINCT j.ticket_id) FROM ticket_report_jobs j
-            WHERE EXISTS(SELECT 1 FROM ticket_report_alarms a LEFT JOIN ticket_report_allowlist l USING(alarm_id)
-                         WHERE a.ticket_id=j.ticket_id AND l.alarm_id IS NULL)''').fetchone()[0],
-        invalidTimeRows=db.execute('SELECT count(*) FROM ticket_report_jobs WHERE seconds IS NULL').fetchone()[0],
-        missingALTickets=missing)
+    no_alarms = db.execute('SELECT count(*) FROM ticket_report_jobs j WHERE NOT EXISTS(SELECT 1 FROM ticket_report_job_alarms a WHERE a.job_id=j.job_id)').fetchone()[0]
+    total_jobs = db.execute('SELECT count(*) FROM ticket_report_jobs').fetchone()[0]
+    issues = dict(db.execute('''SELECT coalesce(i.reason,'unknown'),count(*) FROM ticket_report_jobs j
+        LEFT JOIN ticket_report_time_issues i USING(job_id) WHERE j.seconds IS NULL
+        GROUP BY coalesce(i.reason,'unknown')'''))
+    diagnostics = dict(noAlarms=no_alarms,
+        outsideAllowlist=db.execute('''SELECT count(*) FROM ticket_report_jobs j
+            WHERE EXISTS(SELECT 1 FROM ticket_report_job_alarms a LEFT JOIN ticket_report_allowlist l USING(alarm_id)
+                         WHERE a.job_id=j.job_id AND l.alarm_id IS NULL)''').fetchone()[0],
+        invalidTimeRows=sum(issues.values()),missingALJobs=missing,
+        importedJobs=total_jobs,matchedAlarmJobs=total_jobs-no_alarms,
+        missingReportRows=issues.get('missing_report',0),missingCreateRows=issues.get('missing_create',0),
+        invalidDateRows=issues.get('invalid_date',0),negativeDurationRows=issues.get('negative_duration',0),
+        unknownTimeRows=issues.get('unknown',0),
+        jobIdSamples=[r[0] for r in db.execute('SELECT job_id FROM ticket_report_jobs ORDER BY job_id LIMIT 5')],
+        alarmJobSamples=[r[0] for r in db.execute('SELECT DISTINCT job_id FROM ticket_report_job_alarms ORDER BY job_id LIMIT 5')])
+    alarm_rows = db.execute('SELECT count(*) FROM ticket_report_job_alarms').fetchone()[0]
+    legacy_alarms = db.execute('SELECT count(*) FROM ticket_report_alarms').fetchone()[0]
     total = sum(d['count'] for d in days.values())
-    result = dict(formatVersion=5,source='alarm-tickets',allowlist=[r[0] for r in db.execute('SELECT alarm_id FROM ticket_report_allowlist ORDER BY rowid')],
+    result = dict(formatVersion=5,source='alarm-tickets',calculationUnit='job',allowlist=[r[0] for r in db.execute('SELECT alarm_id FROM ticket_report_allowlist ORDER BY rowid')],
         revision=setting(db,'revision'),alPolicy=policy(db),alDiagnostics=dict(missingALJobs=missing,filteredOutJobs=winners-missing-named),
         days=list(days.values()),personDays=people,totalJobs=total,totalAlarms=total_alarms,
-        storedRows=db.execute('SELECT count(*) FROM ticket_report_alarms').fetchone()[0],
+        storedRows=alarm_rows,
         mappedJobs=db.execute('SELECT count(*) FROM ticket_report_jobs').fetchone()[0],
         earliestDate=dates[0] if dates else None,latestDate=dates[-1] if dates else None,
         lastImport=setting(db,'lastImport'),lastJobImport=setting(db,'lastJobImport'),
-        unassignedJobs=missing,legacyUnlinkedRows=0,needsAlarmReimport=False,diagnostics=diagnostics)
+        unassignedJobs=missing,legacyUnlinkedRows=0,needsAlarmReimport=bool(legacy_alarms and not alarm_rows),diagnostics=diagnostics)
     if max_duration_hours is not None:
         result['durationFilter'] = dict(maxDurationHours=max_duration_hours,excludedJobs=named-total)
     return result
@@ -252,15 +286,19 @@ def list_details(db, payload):
     if type(offset) is not int or not 0<=offset<=9007199254740991 or type(limit) is not int or not 1<=limit<=1000:
         raise MttrImportError('分页参数无效 / Invalid pagination.')
     total,seconds = db.execute('SELECT count(*),coalesce(sum(w.seconds),0)'+query,values).fetchone()
-    rows = [dict(ticketId=r[0],jobId=r[1],assignee=r[2],date=r[3],seconds=r[4],createdAt=r[5],reportedAt=r[6],alarmCount=r[7])
-            for r in db.execute('SELECT w.ticket_id,w.job_id,n.display_name,w.day,w.seconds,j.created_at,j.reported_at,w.alarm_count'+query+' ORDER BY w.day DESC,w.ticket_id LIMIT ? OFFSET ?',values+[limit,offset])]
+    rows = [dict(jobId=r[0],assignee=r[1],date=r[2],seconds=r[3],createdAt=r[4],reportedAt=r[5],alarmCount=r[6])
+            for r in db.execute('SELECT w.job_id,n.display_name,w.day,w.seconds,j.created_at,j.reported_at,w.alarm_count'+query+' ORDER BY w.day DESC,w.job_id LIMIT ? OFFSET ?',values+[limit,offset])]
     return dict(rows=rows,total=total,totalSeconds=seconds,revision=setting(db,'revision'),offset=offset,limit=limit)
 
 
 def clear(db, source):
     if source not in ('alarm','job'):
         raise MttrImportError('导入类型无效 / Invalid source.')
-    db.execute('DELETE FROM '+('ticket_report_alarms' if source=='alarm' else 'ticket_report_jobs'))
+    db.execute('DELETE FROM '+('ticket_report_job_alarms' if source=='alarm' else 'ticket_report_jobs'))
+    if source == 'alarm':
+        db.execute('DELETE FROM ticket_report_alarms')
+    if source == 'job':
+        db.execute('DELETE FROM ticket_report_time_issues')
     db.execute('DELETE FROM ticket_report_settings WHERE key=?',('lastImport' if source=='alarm' else 'lastJobImport',))
     refresh(db)
     return get_dataset(db)
@@ -277,22 +315,25 @@ def restore_tables(source, dest, tables):
             row = tuple(row)
             if any(v is not None and not isinstance(v,(str,int,float)) for v in row):
                 raise MttrImportError('Ticket 备份内容无效 / Invalid ticket backup values.')
-            if table == 'ticket_report_alarms':
+            if table in ('ticket_report_alarms','ticket_report_job_alarms'):
                 if not all(isinstance(v,str) for v in row) or not _valid_value(row[1]) or (row[2] and not _valid_id(row[2])) or not row[0].startswith(('sn:','row:')):
                     raise MttrImportError('Ticket 告警备份无效 / Invalid ticket alarm backup.')
             elif table == 'ticket_report_jobs':
                 job,ticket,created,reported,seconds,person,key = row
-                if not all(isinstance(v,str) for v in (job,ticket,created,reported,person,key)) or not _valid_value(job) or not _valid_value(ticket) or person != _display_name(person) or key != person.casefold():
+                if not all(isinstance(v,str) for v in (job,ticket,created,reported,person,key)) or not _valid_value(job) or (ticket and not _valid_value(ticket)) or person != _display_name(person) or key != person.casefold():
                     raise MttrImportError('Ticket Job 备份无效 / Invalid ticket Job backup.')
                 if seconds is not None and (type(seconds) not in (float,int) or not math.isfinite(seconds) or seconds<0 or abs((datetime.fromisoformat(reported)-datetime.fromisoformat(created)).total_seconds()-seconds)>1e-6):
                     raise MttrImportError('Ticket 时长备份无效 / Invalid ticket duration backup.')
+            elif table == 'ticket_report_time_issues':
+                if row[1] not in TIME_ISSUES or not dest.execute('SELECT 1 FROM ticket_report_jobs WHERE job_id=? AND seconds IS NULL',(row[0],)).fetchone():
+                    raise MttrImportError('Invalid ticket time diagnostics backup.')
             elif table == 'ticket_report_allowlist':
                 if not _valid_id(row[0]):raise MttrImportError('Invalid ticket allowlist backup.')
             elif table == 'ticket_report_names':
                 if _policy_names([row[1]]) != {row[0]:row[1]}:raise MttrImportError('Invalid ticket personnel backup.')
             else:
                 key,value = row
-                if key == 'revision':continue
+                if key in ('revision','calculation'):continue
                 if key not in ('mode','lastImport','lastJobImport'):raise MttrImportError('Invalid ticket settings backup.')
                 parsed = json.loads(value)
                 if key == 'mode' and parsed not in ('all','include','exclude'):raise MttrImportError('Invalid ticket policy backup.')
