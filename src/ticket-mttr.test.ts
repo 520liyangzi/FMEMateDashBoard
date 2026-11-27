@@ -12,7 +12,7 @@ test('ticket export counts zero intervals, computes weighted Job means and has f
  assert.deepEqual(sheets[0].rows.map(r=>[r['Eligible Jobs'],r['Mean MTTR (seconds)']]),[[3,3600],[2,900]]);
  assert.deepEqual(Object.keys(sheets[1].rows[0]),['AL person','Baseline MTTR (seconds)','Comparison MTTR (seconds)','Improvement (%)']);
  assert.equal(sheets[1].rows[0]['AL person'],'Alice');assert.equal(sheets[1].rows[0]['Improvement (%)'],100);
- assert.equal(sheets[2].rows.length,3);assert.match(sheets[4].rows[0].Rule as string,/every linked alarm ID/);
+ assert.equal(sheets[2].rows.length,3);assert.match(sheets[4].rows[0].Rule as string,/At least one linked alarm ID/);
  const alice=ticketSheets(snapshot,'zh','Alice');assert.deepEqual(alice[0].rows.map(r=>[r['有效 Job 数'],r['平均 MTTR（秒）']]),[[2,1800],[1,0]]);
 });
 test('offline cap removes the whole Job and keeps equality and zero-valued groups',()=>{

@@ -1,4 +1,4 @@
-"""Per-Job report-create MTTR, joined through C -> AE and checked against all alarms."""
+"""Per-Job report-create MTTR, joined through C -> AE and qualified by any allowlisted alarm."""
 from contextlib import contextmanager, closing
 from datetime import datetime, timezone, date
 import hashlib
@@ -20,6 +20,7 @@ TABLE_COLUMNS = {
     'ticket_report_names': ('person_key', 'name'),
     'ticket_report_settings': ('key', 'value'),
 }
+CALCULATION_VERSION = 'job-report-v3-any-alarm'
 TIME_ISSUES = {'missing_report','missing_create','invalid_date','negative_duration'}
 TABLES = set(TABLE_COLUMNS) | {'ticket_report_winners'}
 SCHEMA = '''
@@ -54,20 +55,21 @@ def refresh(db):
     db.execute('''INSERT INTO ticket_report_winners
         WITH alarm_sets AS (
             SELECT a.job_id,count(*) AS alarm_count,
-                   sum(CASE WHEN w.alarm_id IS NULL THEN 1 ELSE 0 END) AS outside
+                   count(w.alarm_id) AS matching_alarm_count
             FROM ticket_report_job_alarms a LEFT JOIN ticket_report_allowlist w USING(alarm_id)
             GROUP BY a.job_id
         )
         SELECT j.job_id,j.job_id,substr(j.created_at,1,10),j.seconds,a.alarm_count
         FROM ticket_report_jobs j JOIN alarm_sets a USING(job_id)
-        WHERE j.seconds IS NOT NULL AND a.outside=0''')
+        WHERE j.seconds IS NOT NULL AND a.matching_alarm_count>0''')
     db.execute("INSERT OR REPLACE INTO ticket_report_settings VALUES('revision',lower(hex(randomblob(16))))")
-    save_setting(db,'calculation','job-report-v2')
+    save_setting(db,'calculation',CALCULATION_VERSION)
 
 
 def upgrade(db):
-    # Old AD-based alarm rows lack AE. Retain them for backup, then request the source file.
-    if setting(db,'calculation') != 'job-report-v2':
+    # Rebuild previous eligibility results from retained C/AE links when rules change.
+    # Legacy AD-only imports still require the original alarm files.
+    if setting(db,'calculation') != CALCULATION_VERSION:
         refresh(db)
 
 
@@ -237,8 +239,9 @@ def get_dataset(db, max_duration_hours=None):
         GROUP BY coalesce(i.reason,'unknown')'''))
     diagnostics = dict(noAlarms=no_alarms,
         outsideAllowlist=db.execute('''SELECT count(*) FROM ticket_report_jobs j
-            WHERE EXISTS(SELECT 1 FROM ticket_report_job_alarms a LEFT JOIN ticket_report_allowlist l USING(alarm_id)
-                         WHERE a.job_id=j.job_id AND l.alarm_id IS NULL)''').fetchone()[0],
+            WHERE EXISTS(SELECT 1 FROM ticket_report_job_alarms a WHERE a.job_id=j.job_id)
+              AND NOT EXISTS(SELECT 1 FROM ticket_report_job_alarms a JOIN ticket_report_allowlist l USING(alarm_id)
+                             WHERE a.job_id=j.job_id)''').fetchone()[0],
         invalidTimeRows=sum(issues.values()),missingALJobs=missing,
         importedJobs=total_jobs,matchedAlarmJobs=total_jobs-no_alarms,
         missingReportRows=issues.get('missing_report',0),missingCreateRows=issues.get('missing_create',0),

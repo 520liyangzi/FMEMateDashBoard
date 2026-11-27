@@ -43,7 +43,7 @@ function TicketImports({data,t,api,onChange}:{data:TicketDataset|null;t:Translat
         <section><h3>{t('告警及白名单','Alarms and allowlist')}</h3>
           <label className="alarm-label">{t('告警 ID 白名单（逗号分隔）','Alarm ID allowlist (comma-separated)')}<input value={list} disabled={busy} onChange={e=>setList(e.target.value)} placeholder="26540,26564,26568"/></label>
           <button className="btn" disabled={busy||list===saved} onClick={()=>void action('/api/mttr/tickets/allowlist',json({allowlist:list})).catch(()=>{})}>{t('保存白名单并重新统计','Save allowlist and recalculate')}</button>
-          <p className="alarm-note">{t('A 列 Alarm SN 去重，AE 列为 jobid，B 列为告警 ID。所有告警都参与白名单核对，包括未清除告警；空告警 ID 会使对应 Job 不合格。','Deduplicate by Alarm SN (A). Job ID is AE and alarm ID is B. Check all alarms, including uncleared ones. A blank alarm ID disqualifies its Job.')}</p>
+          <p className="alarm-note">{t('A 列 Alarm SN 去重，AE 列为 jobid，B 列为告警 ID。关联告警中至少一个 ID 命中白名单，即满足告警条件；其他白名单外或空 ID 告警不影响该 Job。','Deduplicate by Alarm SN (A). Job ID is AE and alarm ID is B. A Job meets the alarm condition when at least one linked alarm ID is allowlisted. Other non-allowlisted or blank IDs do not disqualify it.')}</p>
           <MttrImportQueue key={'alarm'+reset.alarm} source="alarm" api={uploadApi} t={t} allowlist={list} disabled={busy} canImport={!!list.trim()} begin={begin} finish={finish} onDatasetChange={d=>onChange(d as TicketDataset)}/>
           <button className="text-button" disabled={busy||!data?.storedRows} onClick={()=>clear('alarm')}>{t('清空已导入告警','Clear imported alarms')}</button>
         </section>
@@ -67,7 +67,7 @@ function TicketDiagnostics({data,t}:{data:TicketDataset;t:Translate}){
     [t('已导入 Job 数','Imported Jobs'),d.importedJobs],
     [t('已关联告警的 Job','Jobs linked to alarms'),d.matchedAlarmJobs],
     [t('未关联告警的 Job','Jobs without linked alarms'),d.noAlarms],
-    [t('含白名单外或空 ID 告警的 Job','Jobs with non-allowlisted or blank alarm IDs'),d.outsideAllowlist],
+    [t('已关联告警但未命中白名单的 Job','Jobs with linked alarms but no allowlist match'),d.outsideAllowlist],
     [t('报告时间为空的 Job（已排除）','Jobs with blank report time (excluded)'),d.missingReportRows],
     [t('创建时间为空的 Job（已排除）','Jobs with blank creation time (excluded)'),d.missingCreateRows],
     [t('时间格式无效的 Job（已排除）','Jobs with invalid time format (excluded)'),d.invalidDateRows],
@@ -190,7 +190,7 @@ export default function TicketMttrPage({lang,api,offline,readOnly,onOffline,onSe
       <details className="ticket-rules"><summary>{t('查看 / 隐藏计算规则','Show / hide calculation rules')}</summary>
         <ol>
           <li>{t('每个 jb_id 单独计算一次，MTTR = jb_report_date − jb_create_date。同一 jb_id 以最后导入记录为准。','Count each jb_id separately: MTTR = jb_report_date − jb_create_date. The last imported row wins for duplicate jb_id values.')}</li>
-          <li>{t('Job C 列关联告警 AE 列。至少关联一条告警，且所有关联告警的 B 列 ID 都在白名单中；空告警 ID 会排除对应 Job。','Link Job C to alarm AE. Require at least one linked alarm, with every alarm ID in B allowlisted. Blank alarm IDs exclude the Job.')}</li>
+          <li>{t('Job C 列关联告警 AE 列。关联告警的 B 列 ID 中，只要至少一个命中白名单，该 Job 即满足告警条件。其他白名单外或空 ID 告警不影响结果；同一个 Job 只计一次。','Link Job C to alarm AE. Require at least one linked alarm ID in B to be allowlisted. Other non-allowlisted or blank IDs do not disqualify the Job. Count each Job only once.')}</li>
           <li>{t('人员取该 Job 的 AL 列，分期取 G 列创建日期，并应用人员筛选和可选的时长上限。','Use each Job’s AL person and G creation date, then apply personnel filters and the optional duration cap.')}</li>
           <li>{t('报告时间为空、时间无效、报告早于创建或 AL 为空的 Job 不参与统计；零耗时保留。','Exclude Jobs with blank report times, invalid times, report time before creation or blank AL. Zero durations are included.')}</li>
           <li>{t('平均 MTTR = 有效 Job 总时长 ÷ 有效 Job 数。提升率 =（基准均值 − 对比均值）÷ 基准均值 × 100%。','Mean MTTR = total eligible Job duration / eligible Job count. Improvement = (baseline mean − comparison mean) / baseline mean × 100%.')}</li>

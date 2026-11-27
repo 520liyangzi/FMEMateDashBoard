@@ -75,8 +75,8 @@ export function ticketSheets(snapshot:TicketSnapshot,lang:'zh'|'en',detailPerson
     {name:t('报告时间基准明细','Report-time baseline details'),rows:details(baseline)},
     {name:t('报告时间对比明细','Report-time comparison details'),rows:details(current)},
     {name:t('报告时间计算规则','Report-time calculation rules'),rows:[{[t('规则','Rule')]:t(
-      '每个 jb_id 单独计算，MTTR = jb_report_date − jb_create_date。Job C 列关联告警 AE 列；至少关联一条告警，且全部关联告警 B 列 ID 都在白名单内。空告警 ID 会排除对应 Job。人员取该 Job 的 AL 列，分期取 G 列创建日期。报告时间为空、时间无效、负耗时或 AL 为空的 Job 排除。同一 jb_id 以最后导入记录为准。应用人员与可选时长上限后，每期平均 MTTR = 有效 Job 总时长 ÷ 有效 Job 数。提升率 = (基准均值 − 对比均值) ÷ 基准均值 × 100%。',
-      'Calculate each jb_id separately: MTTR = jb_report_date minus jb_create_date. Link Job C to alarm AE. At least one alarm must be linked, and every linked alarm ID in B must be allowlisted; blank alarm IDs exclude the Job. Use each Job’s AL person and G creation date. Exclude Jobs with blank report times, invalid times, negative intervals or blank AL. The last imported row wins for duplicate jb_id values. Apply personnel and optional duration filters. Mean MTTR = total eligible Job duration / eligible Job count. Improvement = (baseline mean − comparison mean) / baseline mean × 100%.'),
+      '每个 jb_id 单独计算，MTTR = jb_report_date − jb_create_date。Job C 列关联告警 AE 列；关联告警 B 列 ID 中至少一个命中白名单即满足告警条件，其他白名单外或空 ID 告警不影响该 Job。多个告警命中时该 Job 仍只计一次。人员取该 Job 的 AL 列，分期取 G 列创建日期。报告时间为空、时间无效、负耗时或 AL 为空的 Job 排除。同一 jb_id 以最后导入记录为准。应用人员与可选时长上限后，每期平均 MTTR = 有效 Job 总时长 ÷ 有效 Job 数。提升率 = (基准均值 − 对比均值) ÷ 基准均值 × 100%。',
+      'Calculate each jb_id separately: MTTR = jb_report_date minus jb_create_date. Link Job C to alarm AE. At least one linked alarm ID in B must be allowlisted; other non-allowlisted or blank IDs do not disqualify the Job. Multiple matching alarms still count as one Job. Use each Job’s AL person and G creation date. Exclude Jobs with blank report times, invalid times, negative intervals or blank AL. The last imported row wins for duplicate jb_id values. Apply personnel and optional duration filters. Mean MTTR = total eligible Job duration / eligible Job count. Improvement = (baseline mean − comparison mean) / baseline mean × 100%.'),
       [t('告警白名单','Alarm allowlist')]:snapshot.dataset?.allowlist.join(', ')??'',
       [t('AL 名单规则','AL policy')]:JSON.stringify(snapshot.dataset?.alPolicy??{}),
       [t('时长上限（小时）','Maximum hours')]:hours??t('关闭','Off'),
@@ -98,7 +98,7 @@ export function ticketEmptyMessage(data:TicketDataset|null,baseline:MttrPeriod,c
     if(d.matchedAlarmJobs===0)return t('Job 的 C 列 jb_id 与已导入告警的 AE 列 jobid 没有匹配项。请展开“关联与时间核对”检查两边的 ID 示例和导入文件。','No Job jb_id in column C matches an imported alarm jobid in AE. Expand “Link and time checks” to inspect ID samples and source files.');
     const reasons:string[]=[];
     if(d.noAlarms)reasons.push(t(`${d.noAlarms} 个 Job 未关联告警`,`${d.noAlarms} Jobs have no linked alarms`));
-    if(d.outsideAllowlist)reasons.push(t(`${d.outsideAllowlist} 个 Job 含白名单外或空 ID 告警`,`${d.outsideAllowlist} Jobs have non-allowlisted or blank alarm IDs`));
+    if(d.outsideAllowlist)reasons.push(t(`${d.outsideAllowlist} 个 Job 已关联告警但没有任何 ID 命中白名单`,`${d.outsideAllowlist} Jobs have linked alarms but no allowlisted IDs`));
     if(d.invalidTimeRows)reasons.push(t(`${d.invalidTimeRows} 条 Job 因时间缺失或异常未参与计算`,`${d.invalidTimeRows} Jobs were excluded for missing or invalid times`));
     if(d.missingALJobs)reasons.push(t(`${d.missingALJobs} 个 Job 没有 AL 人员`,`${d.missingALJobs} Jobs have no AL person`));
     if(data.alDiagnostics?.filteredOutJobs)reasons.push(t(`${data.alDiagnostics.filteredOutJobs} 个 Job 被已保存的 AL 名单排除`,`${data.alDiagnostics.filteredOutJobs} Jobs were excluded by the saved AL list`));

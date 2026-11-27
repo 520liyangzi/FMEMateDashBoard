@@ -229,7 +229,7 @@ Excel 单元格有文本长度上限。超过上限的完整 Answer 等文本会
 
 ## 更新到当前版本
 
-保留原目录的 `data/`，覆盖程序文件和完整 `dist/` 后重启服务即可，无需重新导入日志。旧的离线 HTML 是固定快照，更新统计口径后需要重新导出。当前版本：**2.5.2**。升级到 2.4.0 后已有统计可继续查看。要按 Alarm SN 对历史告警去重，重传带 SN 的原告警文件，或单独清空告警后重导完整数据。旧版 Job 人员表只保存了 AG，无法还原 AL。从 2.1.x 升级后，需要重新导入原始 Job 人员工作簿一次；已导入并关联 Job ID 的告警无须重传。从 2.0 升级的旧告警还需重传原文件，才能恢复 Job ID。1.x 的 TT/Job 旧指标不能合并进新指标。已有的 App 使用日志、留存数据和日报无需重新上传。
+保留原目录的 `data/`，覆盖程序文件和完整 `dist/` 后重启服务即可，无需重新导入日志。旧的离线 HTML 是固定快照，更新统计口径后需要重新导出。当前版本：**2.5.3**。升级到 2.4.0 后已有统计可继续查看。要按 Alarm SN 对历史告警去重，重传带 SN 的原告警文件，或单独清空告警后重导完整数据。旧版 Job 人员表只保存了 AG，无法还原 AL。从 2.1.x 升级后，需要重新导入原始 Job 人员工作簿一次；已导入并关联 Job ID 的告警无须重传。从 2.0 升级的旧告警还需重传原文件，才能恢复 Job ID。1.x 的 TT/Job 旧指标不能合并进新指标。已有的 App 使用日志、留存数据和日报无需重新上传。
 
 遇到接口 500 时，启动窗口会显示异常类型、出错文件与行号；`NameError` 还会显示未定义的 Python 变量名。诊断不打印请求内容、源码行、局部变量或原始异常消息。排查时保留这些定位行即可，历史日期的 Line group 人数支持补录和同日更新。
 
@@ -362,7 +362,9 @@ An optional **Exclude weekends** checkbox removes Saturday/Sunday points from bo
 
 ## Job MTTR（报告时间口径）
 
-2.5.2 将独立 MTTR 页签改为按 **每个 jb_id** 计算，告警通过 **Job C 列 → 告警 AE 列** 关联。升级后请在本页重新导入原告警和 Job 文件，旧导入没有保存 AE 关联。支持多文件导入、重复导入、分别清空后重导。
+2.5.3 白名单规则更新为“至少一个关联告警命中”。已按 C/AE 导入的数据会在服务重启后自动重新统计，无需清空重导；旧离线 HTML 请重新导出。
+
+2.5.2 将独立 MTTR 页签改为按 **每个 jb_id** 计算，告警通过 **Job C 列 → 告警 AE 列** 关联。从 2.5.1 及更早版本升级时，请在本页重新导入原告警和 Job 文件，这些旧导入没有保存 AE 关联。支持多文件导入、重复导入、分别清空后重导。
 
 | 文件 | 列 | 用途 |
 | --- | --- | --- |
@@ -376,7 +378,7 @@ An optional **Exclude weekends** checkbox removes Saturday/Sunday points from bo
 
 每个 Job 的 **MTTR = jb_report_date − jb_create_date**。不同 jb_id 即使属于同一个 tt_id，也各自计算。人员取各自 AL，日期取各自创建日期。报告时间为空、时间无效、负耗时或 AL 为空的 Job 不纳入，零耗时有效。支持 `2026/10/1 8:26`、`2026/11/1  1:02:33` 及 Excel 原生日期数值。同一 jb_id 重新导入空报告时间时，之前的有效记录也会退出统计。
 
-每个 Job 至少关联一条告警，且 **全部关联告警的 ID 都在白名单内**。任一白名单外或空 ID 告警排除该 Job。核对完整已导入告警集合，包含未清除告警，不按告警时间或持续时长裁剪，请导入完整告警文件。没有 Alarm SN 的行使用完整行指纹去重，缺少 jobid 的行显示在导入统计中。
+每个 Job 关联的告警中，**至少一个告警 ID 命中白名单**，即可满足告警条件。其他白名单外或空 ID 告警不影响该 Job；全部告警均未命中或没有关联告警的 Job 不计。多个告警命中时，同一 Job 仍只计一次。核对完整已导入告警集合，包含未清除告警，不按告警时间或持续时长裁剪，请导入完整告警文件。没有 Alarm SN 的行使用完整行指纹去重，缺少 jobid 的行显示在导入统计中。
 
 应用 AL 名单、报表人员、日期和可选时长上限后，**每期平均 MTTR = 有效 Job 总时长 ÷ 有效 Job 数**。上限严格排除超过阈值的 Job，等于上限保留。提升率 =（基准均值 − 对比均值）÷ 基准均值 × 100%。基准均值为零或任一期没有有效 Job 时不计算提升率。
 
@@ -384,4 +386,4 @@ An optional **Exclude weekends** checkbox removes Saturday/Sunday points from bo
 
 “关联与时间核对”显示已导入、已关联、未关联、白名单不合格的 Job 数，及空报告时间、空创建时间、格式无效和负耗时数量，并给出 C/AE 列的独立 ID 示例。旧导入未保存异常原因时显示“尚未区分原因”，重新导入 Job 文件即可分类。无结果提示区分导入、关联、日期覆盖、时长上限及人员选择问题。
 
-The **Job MTTR (report time)** tab calculates each `jb_id` separately as `jb_report_date − jb_create_date`, using that Job’s AL person and G creation date. Join Job C to alarm AE. Require at least one linked alarm and every linked alarm ID in B to be allowlisted, including uncleared alarms. Exclude Jobs with blank report times, invalid times, negative intervals or blank AL. Duplicate jb_id values use the last imported row. After personnel, date and optional duration filters, mean MTTR is total eligible Job duration divided by eligible Job count. Reimport the original alarm and Job files after upgrading to supply AE links. Both periods, ranking, detail export and offline reports share this per-Job calculation.
+The **Job MTTR (report time)** tab calculates each `jb_id` separately as `jb_report_date − jb_create_date`, using that Job’s AL person and G creation date. Join Job C to alarm AE. Require at least one linked alarm ID in B to be allowlisted, including uncleared alarms. Other non-allowlisted or blank IDs do not disqualify that Job. Multiple matches still count as one Job. Exclude Jobs with blank report times, invalid times, negative intervals or blank AL. Duplicate jb_id values use the last imported row. After personnel, date and optional duration filters, mean MTTR is total eligible Job duration divided by eligible Job count. When upgrading from 2.5.1 or earlier, reimport the source files to supply AE links. Imports from 2.5.2 are automatically recalculated when the service restarts. Both periods, ranking, detail export and offline reports share this per-Job calculation.
